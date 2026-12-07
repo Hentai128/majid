@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Military AR Tracker | ردیاب نظامی</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #0a0f0a;
+      overflow: hidden;
+      font-family: 'Courier New', monospace;
+      color: #00ff41;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #start-screen {
+      position: fixed; inset: 0;
+      background: linear-gradient(180deg, #0a1a0a 0%, #000 100%);
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      z-index: 100; padding: 24px; text-align: center;
+    }
+    #start-screen h1 {
+      font-size: 1.6rem; margin-bottom: 12px;
+      text-shadow: 0 0 12px #00ff41;
+      letter-spacing: 2px;
+    }
+    #start-screen p {
+      font-size: 0.95rem; opacity: 0.85; max-width: 320px;
+      line-height: 1.6; margin-bottom: 28px;
+    }
+    #start-btn {
+      background: #003b00;
+      border: 2px solid #00ff41;
+      color: #00ff41;
+      padding: 16px 36px;
+      font-size: 1.15rem;
+      font-family: inherit;
+      cursor: pointer;
+      border-radius: 4px;
+      box-shadow: 0 0 20px rgba(0,255,65,0.3);
+      transition: 0.15s;
+    }
+    #start-btn:active { background: #00ff41; color: #000; }
+    #status {
+      margin-top: 20px; font-size: 0.85rem; opacity: 0.7;
+    }
+
+    #app { display: none; position: fixed; inset: 0; }
+    #video {
+      position: absolute; inset: 0;
+      width: 100%; height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1); /* mirror for natural feel on front, but we use rear mostly */
+    }
+    #canvas {
+      position: absolute; inset: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+    }
+
+    /* Military HUD */
+    .hud {
+      position: absolute; pointer-events: none;
+      font-size: 12px; letter-spacing: 1px;
+      text-shadow: 0 0 6px #00ff41;
+    }
+    #top-bar {
+      top: 0; left: 0; right: 0;
+      padding: 10px 14px;
+      background: linear-gradient(180deg, rgba(0,20,0,0.85) 0%, transparent 100%);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    #bottom-bar {
+      bottom: 0; left: 0; right: 0;
+      padding: 12px 14px 20px;
+      background: linear-gradient(0deg, rgba(0,20,0,0.9) 0%, transparent 100%);
+      display: flex; justify-content: space-between; align-items: flex-end;
+    }
+    .badge {
+      border: 1px solid #00ff41;
+      padding: 3px 8px;
+      background: rgba(0,40,0,0.6);
+      font-size: 11px;
+    }
+    #fps { opacity: 0.8; }
+    #target-info { font-size: 13px; }
+    .locked { color: #ffd700 !important; text-shadow: 0 0 8px #ffd700; }
+
+    /* Corner brackets */
+    .corner {
+      position: absolute; width: 28px; height: 28px;
+      border-color: #00ff41; border-style: solid; opacity: 0.7;
+    }
+    .tl { top: 50px; left: 12px; border-width: 2px 0 0 2px; }
+    .tr { top: 50px; right: 12px; border-width: 2px 2px 0 0; }
+    .bl { bottom: 70px; left: 12px; border-width: 0 0 2px 2px; }
+    .br { bottom: 70px; right: 12px; border-width: 0 2px 2px 0; }
+
+    #loading-overlay {
+      position: absolute; inset: 0;
+      background: rgba(0,0,0,0.75);
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      z-index: 50; color: #00ff41;
+    }
+    .spinner {
+      width: 40px; height: 40px;
+      border: 3px solid #003b00;
+      border-top-color: #00ff41;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      margin-bottom: 16px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <!-- Start Screen -->
+  <div id="start-screen">
+    <h1>⚔ MILITARY AR TRACKER</h1>
+    <p>
+      دوربین موبایل باز می‌شود.<br>
+      روی افراد تشخیص‌داده‌شده:<br>
+      • کادر سبز<br>
+      • قفل زرد 🔒<br>
+      با تم نظامی نمایش داده می‌شود.
+    </p>
+    <button id="start-btn">شروع ردیابی / START</button>
+    <div id="status">در انتظار اجازه دوربین...</div>
+  </div>
+
+  <!-- Main App -->
+  <div id="app">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="canvas"></canvas>
+
+    <div class="hud" id="top-bar">
+      <span class="badge">SYS: ONLINE</span>
+      <span id="fps">FPS: --</span>
+      <span class="badge">CAM: REAR</span>
+    </div>
+
+    <div class="corner tl"></div>
+    <div class="corner tr"></div>
+    <div class="corner bl"></div>
+    <div class="corner br"></div>
+
+    <div class="hud" id="bottom-bar">
+      <div>
+        <div>MODE: PERSON LOCK</div>
+        <div id="target-info">TARGETS: 0</div>
+      </div>
+      <div style="text-align:left">
+        <div id="lock-status">SCANNING...</div>
+        <div style="font-size:11px;opacity:0.7">TARGET TRACK ACTIVE</div>
+      </div>
+    </div>
+
+    <div id="loading-overlay">
+      <div class="spinner"></div>
+      <div>بارگذاری مدل هوش مصنوعی...</div>
+      <div style="font-size:12px;margin-top:8px;opacity:0.7">Loading detection model...</div>
+    </div>
+  </div>
+
+  <script>
+    const startScreen = document.getElementById('start-screen');
+    const startBtn = document.getElementById('start-btn');
+    const statusEl = document.getElementById('status');
+    const app = document.getElementById('app');
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const loadingOverlay = document.getElementById('loading-overlay');
+    const fpsEl = document.getElementById('fps');
+    const targetInfo = document.getElementById('target-info');
+    const lockStatus = document.getElementById('lock-status');
+
+    let model = null;
+    let isRunning = false;
+    let lastDetectTime = 0;
+    let frameCount = 0;
+    let lastFpsTime = performance.now();
+    let currentFps = 0;
+
+    // Smoothing for boxes (simple exponential)
+    let smoothedBoxes = [];
+
+    // Prefer rear camera on mobile
+    const constraints = {
+      audio: false,
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      }
+    };
+
+    startBtn.addEventListener('click', async () => {
+      startBtn.disabled = true;
+      statusEl.textContent = 'درخواست دسترسی به دوربین...';
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        video.srcObject = stream;
+        await video.play();
+
+        // Mirror only if front camera was used (rare)
+        // We keep scaleX(-1) removed for rear camera natural view
+        video.style.transform = 'none';
+
+        startScreen.style.display = 'none';
+        app.style.display = 'block';
+
+        // Resize canvas to video
+        function resize() {
+          canvas.width = video.videoWidth || window.innerWidth;
+          canvas.height = video.videoHeight || window.innerHeight;
+        }
+        video.addEventListener('loadedmetadata', resize);
+        window.addEventListener('resize', resize);
+        resize();
+
+        // Load model
+        statusEl.textContent = 'بارگذاری مدل...';
+        model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+        loadingOverlay.style.display = 'none';
+
+        isRunning = true;
+        detectLoop();
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = 'خطا: اجازه دوربین داده نشد یا دوربین در دسترس نیست.\n' + err.message;
+        startBtn.disabled = false;
+      }
+    });
+
+    async function detectLoop() {
+      if (!isRunning || !model) return;
+
+      const now = performance.now();
+
+      // Detect every ~120ms for better performance on mobile (less lag)
+      if (now - lastDetectTime > 110) {
+        lastDetectTime = now;
+        try {
+          const predictions = await model.detect(video, 20, 0.55);
+          const persons = predictions.filter(p => p.class === 'person');
+
+          // Simple smoothing
+          smoothedBoxes = persons.map((p, i) => {
+            const [x, y, w, h] = p.bbox;
+            const prev = smoothedBoxes[i];
+            if (prev) {
+              const alpha = 0.45; // higher = more responsive
+              return {
+                x: prev.x * (1 - alpha) + x * alpha,
+                y: prev.y * (1 - alpha) + y * alpha,
+                w: prev.w * (1 - alpha) + w * alpha,
+                h: prev.h * (1 - alpha) + h * alpha,
+                score: p.score
+              };
+            }
+            return { x, y, w, h, score: p.score };
+          });
+
+          // Update HUD
+          targetInfo.textContent = `TARGETS: ${persons.length}`;
+          if (persons.length > 0) {
+            lockStatus.textContent = '🔒 TARGET LOCKED';
+            lockStatus.classList.add('locked');
+          } else {
+            lockStatus.textContent = 'SCANNING...';
+            lockStatus.classList.remove('locked');
+          }
+        } catch (e) {
+          console.warn('detect error', e);
+        }
+      }
+
+      // Always draw (even if no new detection)
+      drawOverlay();
+
+      // FPS
+      frameCount++;
+      if (now - lastFpsTime >= 1000) {
+        currentFps = frameCount;
+        frameCount = 0;
+        lastFpsTime = now;
+        fpsEl.textContent = `FPS: ${currentFps}`;
+      }
+
+      requestAnimationFrame(detectLoop);
+    }
+
+    function drawOverlay() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Scale factor if canvas size differs from video
+      const scaleX = canvas.width / (video.videoWidth || canvas.width);
+      const scaleY = canvas.height / (video.videoHeight || canvas.height);
+
+      smoothedBoxes.forEach((box, idx) => {
+        const x = box.x * scaleX;
+        const y = box.y * scaleY;
+        const w = box.w * scaleX;
+        const h = box.h * scaleY;
+
+        // === Outer GREEN box ===
+        ctx.strokeStyle = '#00ff41';
+        ctx.lineWidth = 4;
+        ctx.shadowColor = '#00ff41';
+        ctx.shadowBlur = 10;
+        ctx.strokeRect(x, y, w, h);
+        ctx.shadowBlur = 0;
+
+        // === Inner YELLOW box (slightly inset) ===
+        const inset = 6;
+        ctx.strokeStyle = '#ffd700';
+        ctx.lineWidth = 2.5;
+        ctx.shadowColor = '#ffd700';
+        ctx.shadowBlur = 6;
+        ctx.strokeRect(x + inset, y + inset, w - inset * 2, h - inset * 2);
+        ctx.shadowBlur = 0;
+
+        // Green corner accents (outer)
+        const len = 20;
+        ctx.strokeStyle = '#00ff41';
+        ctx.lineWidth = 5;
+        // TL
+        ctx.beginPath();
+        ctx.moveTo(x, y + len); ctx.lineTo(x, y); ctx.lineTo(x + len, y);
+        ctx.stroke();
+        // TR
+        ctx.beginPath();
+        ctx.moveTo(x + w - len, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + len);
+        ctx.stroke();
+        // BL
+        ctx.beginPath();
+        ctx.moveTo(x, y + h - len); ctx.lineTo(x, y + h); ctx.lineTo(x + len, y + h);
+        ctx.stroke();
+        // BR
+        ctx.beginPath();
+        ctx.moveTo(x + w - len, y + h); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w, y + h - len);
+        ctx.stroke();
+
+        // === Yellow Lock ===
+        ctx.font = `${Math.max(24, w * 0.13)}px serif`;
+        ctx.fillStyle = '#ffd700';
+        ctx.shadowColor = '#ffd700';
+        ctx.shadowBlur = 12;
+        const lockX = x + w / 2 - 14;
+        const lockY = y - 10;
+        ctx.fillText('🔒', lockX, lockY);
+        ctx.shadowBlur = 0;
+
+        // Label
+        ctx.font = 'bold 13px Courier New';
+        ctx.fillStyle = '#00ff41';
+        ctx.fillText(`TGT-${idx + 1}  ${(box.score * 100).toFixed(0)}%`, x + 6, y + 18);
+      });
+    }
+
+    // Prevent accidental zoom / scroll on mobile
+    document.addEventListener('gesturestart', e => e.preventDefault());
+    document.addEventListener('touchmove', e => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  </script>
+</body>
+</html>
